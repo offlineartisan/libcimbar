@@ -67,6 +67,13 @@ public:
 			_results = extract_fast();
 	}
 
+	ahash_result(const std::array<uint64_t, 9>& results, unsigned mode=ALL)
+		: _bits(0)
+		, _mode(mode)
+		, _results(results)
+	{
+	}
+
 	std::array<uint64_t, 9> extract_all() const
 	{
 		bit_extractor<intx::uint128, CELLAREA, CELLSIZE> be(_bits);

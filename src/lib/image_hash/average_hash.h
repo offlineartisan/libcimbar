@@ -63,14 +63,40 @@ namespace image_hash
 	template <unsigned CELLSIZE>
 	CIMBAR_ALWAYS_INLINE inline ahash_result<CELLSIZE> fuzzy_ahash(const bitmatrix& img, unsigned mode=ahash_result<CELLSIZE>::ALL)
 	{
-		const unsigned readlen = CELLSIZE+2;
-		intx::uint128 res(0);
-		int bitpos = readlen*readlen - readlen; // 7*7 - 7 ..
-		for (unsigned i = 0; i < readlen; ++i, bitpos-=readlen)
+		constexpr unsigned readlen = CELLSIZE + 2;
+		constexpr uint64_t rowMask = (1ULL << CELLSIZE) - 1ULL;
+		constexpr uint64_t fullMask = (CELLSIZE * CELLSIZE >= 64) ? ~0ULL : ((1ULL << (CELLSIZE * CELLSIZE)) - 1ULL);
+
+		std::array<uint16_t, readlen> rows;
+		for (unsigned i = 0; i < readlen; ++i)
+			rows[i] = static_cast<uint16_t>(img.get(0, i, readlen));
+
+		auto packCol = [&](unsigned shift, unsigned dy) -> uint64_t {
+			uint64_t h = 0;
+			for (unsigned k = 0; k < CELLSIZE; ++k)
+				h = (h << CELLSIZE) | ((static_cast<uint64_t>(rows[dy + k]) >> shift) & rowMask);
+			return h;
+		};
+
+		uint64_t h1 = packCol(1, 0);
+		uint64_t h4 = ((h1 << CELLSIZE) | ((static_cast<uint64_t>(rows[CELLSIZE]) >> 1) & rowMask)) & fullMask;
+		uint64_t h7 = ((h4 << CELLSIZE) | ((static_cast<uint64_t>(rows[CELLSIZE + 1]) >> 1) & rowMask)) & fullMask;
+
+		if (mode == ahash_result<CELLSIZE>::ALL)
 		{
-			intx::uint128 r = img.get(0, i, readlen);
-			res |= r << bitpos;
+			uint64_t h0 = packCol(2, 0);
+			uint64_t h3 = ((h0 << CELLSIZE) | ((static_cast<uint64_t>(rows[CELLSIZE]) >> 2) & rowMask)) & fullMask;
+			uint64_t h6 = ((h3 << CELLSIZE) | ((static_cast<uint64_t>(rows[CELLSIZE + 1]) >> 2) & rowMask)) & fullMask;
+
+			uint64_t h2 = packCol(0, 0);
+			uint64_t h5 = ((h2 << CELLSIZE) | (static_cast<uint64_t>(rows[CELLSIZE]) & rowMask)) & fullMask;
+			uint64_t h8 = ((h5 << CELLSIZE) | (static_cast<uint64_t>(rows[CELLSIZE + 1]) & rowMask)) & fullMask;
+
+			return ahash_result<CELLSIZE>(std::array<uint64_t, 9>{h0, h1, h2, h3, h4, h5, h6, h7, h8}, mode);
 		}
-		return ahash_result<CELLSIZE>(res, mode);
+
+		uint64_t h3 = packCol(2, 1);
+		uint64_t h5 = packCol(0, 1);
+		return ahash_result<CELLSIZE>(std::array<uint64_t, 9>{0, h1, 0, h3, h4, h5, 0, h7, 0}, mode);
 	}
 }

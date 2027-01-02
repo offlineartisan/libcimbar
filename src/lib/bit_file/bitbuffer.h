@@ -103,13 +103,23 @@ public:
 		if (length <= 0)
 			return 0;
 
-		int currentByte = index/8;
-		int currentBit = index%8;
+		unsigned currentByte = index >> 3;
+		unsigned currentBit = index & 7u;
+
+		if (length <= 16 and currentByte + 2 < _buffer.size())
+		{
+			uint32_t word = (static_cast<uint32_t>(static_cast<unsigned char>(_buffer[currentByte])) << 16)
+				| (static_cast<uint32_t>(static_cast<unsigned char>(_buffer[currentByte + 1])) << 8)
+				| static_cast<uint32_t>(static_cast<unsigned char>(_buffer[currentByte + 2]));
+			unsigned shift = 24u - currentBit - static_cast<unsigned>(length);
+			uint32_t mask = (1u << static_cast<unsigned>(length)) - 1u;
+			return static_cast<UINT>((word >> shift) & mask);
+		}
 
 		UINT res = 0;
 		while (length > 0)
 		{
-			int rdsz = std::min(length, 8-currentBit);
+			int rdsz = std::min(length, static_cast<int>(8u - currentBit));
 			unsigned char bits = static_cast<unsigned char>(_buffer[currentByte]) << currentBit;
 			bits = bits >> (8 - rdsz);
 

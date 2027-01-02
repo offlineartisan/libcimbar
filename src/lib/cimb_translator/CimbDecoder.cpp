@@ -21,7 +21,8 @@ const float BEST_COLOR_FLOOR = 48.0f;
 namespace {
 	unsigned squared_difference(int a, int b)
 	{
-		return std::pow(a - b, 2);
+		int diff = a - b;
+		return static_cast<unsigned>(diff * diff);
 	}
 
 	uchar fix_single_color(float c, float adjustUp, float down)
@@ -143,9 +144,102 @@ unsigned CimbDecoder::decode_symbol(const cv::Mat& cell, unsigned& drift_offset,
 
 CIMBAR_FLATTEN unsigned CimbDecoder::decode_symbol(const bitmatrix& cell, unsigned& drift_offset, unsigned& best_distance, unsigned cooldown) const
 {
-	int checkRule = cooldown == 0xFE? image_hash::ahash_result<cimbar::Config::cell_size()>::ALL : image_hash::ahash_result<cimbar::Config::cell_size()>::FAST;
-	image_hash::ahash_result<cimbar::Config::cell_size()> results = image_hash::fuzzy_ahash<cimbar::Config::cell_size()>(cell, checkRule);
-	return get_best_symbol(results, drift_offset, best_distance, cooldown);
+	constexpr unsigned cellSize = cimbar::Config::cell_size();
+	constexpr unsigned readlen = cellSize + 2;
+	constexpr uint64_t rowMask = (1ULL << cellSize) - 1ULL;
+	constexpr uint64_t fullMask = (cellSize * cellSize >= 64) ? ~0ULL : ((1ULL << (cellSize * cellSize)) - 1ULL);
+
+	// Center (drift_idx == 4) is never skipped by cooldown and returns immediately on an exact match.
+	// Read the inner 8 rows first so rows 0 and 9 are fetched only when center distance > 0.
+	std::array<uint16_t, readlen> rows;
+	uint64_t h4 = 0;
+	for (unsigned k = 0; k < cellSize; ++k)
+	{
+		uint16_t r = static_cast<uint16_t>(cell.get(0, k + 1, readlen));
+		rows[k + 1] = r;
+		h4 = (h4 << cellSize) | ((static_cast<uint64_t>(r) >> 1) & rowMask);
+	}
+
+	unsigned best_fit = 0;
+	drift_offset = 0;
+	best_distance = 1000;
+	for (unsigned i = 0; i < _tileHashes.size(); ++i)
+	{
+		unsigned distance = image_hash::hamming_distance(h4, _tileHashes[i]);
+		if (distance < best_distance)
+		{
+			best_distance = distance;
+			best_fit = i;
+			drift_offset = 4;
+			if (best_distance == 0)
+				return best_fit;
+		}
+	}
+
+	unsigned eff_cooldown = (cooldown == 4) ? 0xFF : cooldown;
+	auto check_hash = [&](unsigned drift_idx, uint64_t h) -> bool {
+		if (drift_idx == eff_cooldown)
+			return false;
+		for (unsigned i = 0; i < _tileHashes.size(); ++i)
+		{
+			unsigned distance = image_hash::hamming_distance(h, _tileHashes[i]);
+			if (distance < best_distance)
+			{
+				best_distance = distance;
+				best_fit = i;
+				drift_offset = drift_idx;
+				if (best_distance == 0)
+					return true;
+			}
+		}
+		return false;
+	};
+
+	auto pack_inner = [&](unsigned shift) -> uint64_t {
+		uint64_t h = 0;
+		for (unsigned k = 0; k < cellSize; ++k)
+			h = (h << cellSize) | ((static_cast<uint64_t>(rows[k + 1]) >> shift) & rowMask);
+		return h;
+	};
+
+	// Sides in exact _ORDER: 5, 7, 3, 1
+	uint64_t h5 = pack_inner(0);
+	if (check_hash(5, h5))
+		return best_fit;
+
+	rows[cellSize + 1] = static_cast<uint16_t>(cell.get(0, cellSize + 1, readlen));
+	uint64_t h7 = ((h4 << cellSize) | ((static_cast<uint64_t>(rows[cellSize + 1]) >> 1) & rowMask)) & fullMask;
+	if (check_hash(7, h7))
+		return best_fit;
+
+	uint64_t h3 = pack_inner(2);
+	if (check_hash(3, h3))
+		return best_fit;
+
+	rows[0] = static_cast<uint16_t>(cell.get(0, 0, readlen));
+	uint64_t h1 = (((static_cast<uint64_t>(rows[0]) >> 1) & rowMask) << (cellSize * (cellSize - 1))) | (h4 >> cellSize);
+	if (check_hash(1, h1))
+		return best_fit;
+
+	if (cooldown != 0xFE)
+		return best_fit;
+
+	// Corners in exact _ORDER: 8, 0, 2, 6
+	uint64_t h8 = ((h5 << cellSize) | (static_cast<uint64_t>(rows[cellSize + 1]) & rowMask)) & fullMask;
+	if (check_hash(8, h8))
+		return best_fit;
+
+	uint64_t h0 = (((static_cast<uint64_t>(rows[0]) >> 2) & rowMask) << (cellSize * (cellSize - 1))) | (h3 >> cellSize);
+	if (check_hash(0, h0))
+		return best_fit;
+
+	uint64_t h2 = ((static_cast<uint64_t>(rows[0]) & rowMask) << (cellSize * (cellSize - 1))) | (h5 >> cellSize);
+	if (check_hash(2, h2))
+		return best_fit;
+
+	uint64_t h6 = ((h3 << cellSize) | ((static_cast<uint64_t>(rows[cellSize + 1]) >> 2) & rowMask)) & fullMask;
+	check_hash(6, h6);
+	return best_fit;
 }
 
 std::tuple<uchar,uchar,uchar> CimbDecoder::fix_color(std::tuple<float,float,float> c, float adjustUp, float down) const
@@ -187,7 +281,7 @@ unsigned CimbDecoder::get_best_color(float r, float g, float b, unsigned color_m
 	std::tuple<uchar,uchar,uchar> c = fix_color({r, g, b}, adjust, min);
 
 	unsigned best_fit = 0;
-	float best_distance = 1000000;
+	unsigned best_distance = 1000000;
 	for (unsigned i = 0; i < _numColors; ++i)
 	{
 		std::tuple<uchar,uchar,uchar> candidate = get_color(i, color_mode);

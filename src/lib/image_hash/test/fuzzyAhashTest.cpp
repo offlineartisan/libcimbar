@@ -253,3 +253,30 @@ TEST_CASE( "fuzzyAhashTest/testPreThreshold.BitMatrix5.Fast", "[unit]" )
 			assertEquals(expected[i], actual[i]);
 		}
 }
+
+TEST_CASE( "fuzzyAhashTest/testPreThreshold.BitMatrix.UnalignedAllAndFast", "[unit]" )
+{
+	cv::Mat tile = cimbar::getTile(4, 9, true);
+	cv::Mat canvas(16, 16, tile.type(), cv::Scalar(0, 0, 0));
+	tile.copyTo(canvas(cv::Rect(cv::Point(4, 3), tile.size())));
+	cv::cvtColor(canvas, canvas, cv::COLOR_RGB2GRAY);
+	cv::adaptiveThreshold(canvas, canvas, 0xFF, cv::ADAPTIVE_THRESH_MEAN_C, cv::THRESH_BINARY, 9, 0);
+
+	bitbuffer bb(16 * 16 / 8);
+	bitmatrix::mat_to_bitbuffer(canvas, bb.get_writer());
+	bitmatrix bm(bb, 16, 16, 3, 2);
+
+	auto allRes = image_hash::fuzzy_ahash<8>(bm, image_hash::ahash_result<8>::ALL);
+	auto fastRes = image_hash::fuzzy_ahash<8>(bm, image_hash::ahash_result<8>::FAST);
+	for (unsigned i = 0; i < 9; ++i)
+	{
+		auto [dx, dy] = CellDrift::driftPairs[i];
+		cv::Rect crop(4 + dx, 3 + dy, 8, 8);
+		uint64_t expected = image_hash::average_hash(canvas(crop), 64);
+		assertEquals( expected, allRes[i] );
+		if (i == 0 || i == 2 || i == 6 || i == 8)
+			assertEquals( 0ULL, fastRes[i] );
+		else
+			assertEquals( expected, fastRes[i] );
+	}
+}

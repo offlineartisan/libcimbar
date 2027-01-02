@@ -177,3 +177,76 @@ TEST_CASE( "CimbDecoderTest/test_decode_symbol_sloppy", "[unit]" )
 	assertEquals(7, drift_offset);
 	assertEquals(6, best_distance);
 }
+
+TEST_CASE( "CimbDecoderTest/testPrethresholdDecode.DriftsAndCooldown", "[unit]" )
+{
+	CimbDecoder cd(4, 0, true, 0xFF);
+	const unsigned sym = 11;
+	cv::Mat tile = cimbar::getTile(4, sym, true);
+	uint64_t expectedHash = image_hash::average_hash(tile);
+
+	// Build exact 8x8 binary tile matching expectedHash so adaptiveThreshold border replication cannot flip corner bits
+	cv::Mat binTile(8, 8, CV_8UC1, cv::Scalar(0));
+	for (int r = 0; r < 8; ++r)
+		for (int c = 0; c < 8; ++c)
+		{
+			unsigned bitPos = 63u - static_cast<unsigned>(r * 8 + c);
+			binTile.at<uchar>(r, c) = ((expectedHash >> bitPos) & 1ULL) ? 255 : 0;
+		}
+
+	for (unsigned drift = 0; drift < 9; ++drift)
+	{
+		auto [dx, dy] = CellDrift::driftPairs[drift];
+		// Use a 16x16 canvas (pixel count multiple of 8) with non-zero bitmatrix origin
+		cv::Mat canvas(16, 16, CV_8UC1, cv::Scalar(0));
+		binTile.copyTo(canvas(cv::Rect(cv::Point(4 + dx, 4 + dy), binTile.size())));
+
+		bitbuffer bb(16 * 16 / 8);
+		bitmatrix::mat_to_bitbuffer(canvas, bb.get_writer());
+		bitmatrix bm(bb, 16, 16, 3, 3);
+
+		bool isCorner = (drift == 0 || drift == 2 || drift == 6 || drift == 8);
+		unsigned cooldown = isCorner ? 0xFE : 0xFF;
+		unsigned drift_offset = 99;
+		unsigned distance = 99;
+		unsigned res = cd.decode_symbol(bm, drift_offset, distance, cooldown);
+		assertEquals( sym, res );
+		assertEquals( drift, drift_offset );
+		assertEquals( 0U, distance );
+
+		// Center must never be skipped even when cooldown == 4
+		if (drift == 4)
+		{
+			res = cd.decode_symbol(bm, drift_offset, distance, 4);
+			assertEquals( sym, res );
+			assertEquals( 4U, drift_offset );
+			assertEquals( 0U, distance );
+		}
+		else if (!isCorner)
+		{
+			// Blocking a side drift via cooldown must prevent selecting that drift
+			unsigned skipped_drift = 99;
+			unsigned skipped_dist = 99;
+			cd.decode_symbol(bm, skipped_drift, skipped_dist, drift);
+			assertTrue( skipped_drift != drift );
+			assertTrue( skipped_dist > 0 );
+		}
+		else
+		{
+			// Without cooldown == 0xFE (FAST mode), corners are not searched
+			unsigned fast_drift = 99;
+			unsigned fast_dist = 99;
+			cd.decode_symbol(bm, fast_drift, fast_dist, 0xFF);
+			assertTrue( fast_drift != drift );
+			assertTrue( fast_dist > 0 );
+		}
+	}
+}
+
+TEST_CASE( "CimbDecoderTest/test_get_best_color_squared_metric", "[unit]" )
+{
+	// Exercises squared (L2) vs linear (L1) relative color difference on 8-color palette:
+	// fixed=(255,0,136) has L2(idx 7)=27762 < L2(idx 6)=28322, whereas L1(idx 6)=238 < L1(idx 7)=272.
+	CimbDecoder cd8(4, 3);
+	assertEquals( 7U, cd8.get_best_color(45, 0, 24, 1) );
+}

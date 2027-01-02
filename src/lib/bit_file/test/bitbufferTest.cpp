@@ -158,3 +158,28 @@ TEST_CASE( "bitbufferTest/testCopyToBuffer", "[unit]" )
 	assertEquals( 0x6c, bb.read(24, 8) );
 	assertEquals( 0x6f, bb.read(32, 8) );
 }
+
+TEST_CASE( "bitbufferTest/testRead.FastAndTail", "[unit]" )
+{
+	const unsigned char bytes[5] = {0xA5, 0x3C, 0xF0, 0x5A, 0xC3};
+	bitbuffer bb(5);
+	bb.copy_to_buffer(reinterpret_cast<const char*>(bytes), 5);
+
+	auto ref_read = [&](unsigned index, int length) -> uint64_t {
+		uint64_t out = 0;
+		for (int k = 0; k < length; ++k)
+		{
+			unsigned bit_pos = index + static_cast<unsigned>(k);
+			uint64_t bit = (bytes[bit_pos >> 3] >> (7u - (bit_pos & 7u))) & 1u;
+			out = (out << 1) | bit;
+		}
+		return out;
+	};
+
+	assertEquals( 0ULL, bb.read(0, 0) );
+	for (int length = 1; length <= 20; ++length)
+	{
+		for (unsigned idx = 0; idx + static_cast<unsigned>(length) <= 40; ++idx)
+			assertEquals( ref_read(idx, length), bb.read(idx, length) );
+	}
+}
